@@ -208,30 +208,37 @@ export default async function PageMonEspace() {
  * implicite avec les collègues. Un membre ne doit voir que ses propres chiffres.
  */
 async function construireProgression(userId: string) {
-  const points = [];
+  const maintenant = new Date();
+  const semaines = Array.from({ length: SEMAINES_PROGRESSION }, (_, rang) =>
+    intervalle("semaine", subWeeks(maintenant, SEMAINES_PROGRESSION - 1 - rang)),
+  );
 
-  for (let i = SEMAINES_PROGRESSION - 1; i >= 0; i--) {
-    const semaine = intervalle("semaine", subWeeks(new Date(), i));
+  // Une seule requête sur toute la plage, puis découpage en mémoire. Une requête
+  // par semaine coûtait six allers-retours vers la base, qui se trouve sur un
+  // autre continent que le serveur.
+  const taches = await prisma.task.findMany({
+    where: {
+      assignes: { some: { userId } },
+      echeance: { gte: semaines[0].debut, lte: semaines.at(-1)!.fin },
+      statut: { not: "ANNULEE" },
+    },
+    select: { statut: true, echeance: true, dateFin: true },
+  });
 
-    const taches = await prisma.task.findMany({
-      where: {
-        assignes: { some: { userId } },
-        echeance: { gte: semaine.debut, lte: semaine.fin },
-        statut: { not: "ANNULEE" },
-      },
-      select: { statut: true, echeance: true, dateFin: true },
-    });
+  return semaines.map((semaine) => {
+    const duCreneau = taches.filter(
+      (t) => t.echeance >= semaine.debut && t.echeance <= semaine.fin,
+    );
 
-    const maintenant = new Date();
-    const exigibles = taches.filter(
+    const exigibles = duCreneau.filter(
       (t) => t.echeance < maintenant || t.statut === "TERMINEE",
     );
-    const terminees = taches.filter((t) => t.statut === "TERMINEE");
+    const terminees = duCreneau.filter((t) => t.statut === "TERMINEE");
     const aLheure = terminees.filter(
       (t) => !t.dateFin || t.dateFin <= t.echeance,
     );
 
-    points.push({
+    return {
       periode: formaterDateCourte(semaine.debut),
       completion:
         exigibles.length > 0
@@ -241,8 +248,6 @@ async function construireProgression(userId: string) {
         terminees.length > 0
           ? Math.round((aLheure.length / terminees.length) * 100)
           : null,
-    });
-  }
-
-  return points;
+    };
+  });
 }

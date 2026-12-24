@@ -83,11 +83,11 @@ export default async function PagePerformance({
         )
       : 0;
 
-  const repartition: LigneStatut[] = await construireRepartition(
-    periode,
-    missionFiltre,
-  );
-  const evolution = await construireEvolution(missionFiltre);
+  // Les deux sont indépendants : les enchaîner doublait l'attente pour rien.
+  const [repartition, evolution] = await Promise.all([
+    construireRepartition(periode, missionFiltre) as Promise<LigneStatut[]>,
+    construireEvolution(missionFiltre),
+  ]);
 
   const qualiteManquante = classement.filter((s) => s.qualiteNonEvaluee);
 
@@ -346,27 +346,33 @@ async function construireRepartition(
 
 /** Taux de complétion de l'équipe, semaine par semaine. */
 async function construireEvolution(missionId: string) {
-  const points: { periode: string; completion: number }[] = [];
+  const semaines = Array.from({ length: SEMAINES_HISTORIQUE }, (_, rang) =>
+    intervalle("semaine", subWeeks(new Date(), SEMAINES_HISTORIQUE - 1 - rang)),
+  );
 
-  for (let i = SEMAINES_HISTORIQUE - 1; i >= 0; i--) {
-    const semaine = intervalle("semaine", subWeeks(new Date(), i));
+  // Une requête par semaine coûtait huit allers-retours vers la base ; on
+  // charge la plage entière d'un coup et on répartit en mémoire.
+  const taches = await prisma.task.findMany({
+    where: {
+      echeance: { gte: semaines[0].debut, lte: semaines.at(-1)!.fin },
+      statut: { not: "ANNULEE" },
+      ...(missionId ? { missionId } : {}),
+    },
+    select: { statut: true, echeance: true },
+  });
 
-    const taches = await prisma.task.findMany({
-      where: {
-        echeance: { gte: semaine.debut, lte: semaine.fin },
-        statut: { not: "ANNULEE" },
-        ...(missionId ? { missionId } : {}),
-      },
-      select: { statut: true },
-    });
+  return semaines.map((semaine) => {
+    const duCreneau = taches.filter(
+      (t) => t.echeance >= semaine.debut && t.echeance <= semaine.fin,
+    );
+    const terminees = duCreneau.filter((t) => t.statut === "TERMINEE").length;
 
-    const terminees = taches.filter((t) => t.statut === "TERMINEE").length;
-    points.push({
+    return {
       periode: formaterDate(semaine.debut).replace(/ \d{4}$/, ""),
       completion:
-        taches.length > 0 ? Math.round((terminees / taches.length) * 100) : 0,
-    });
-  }
-
-  return points;
+        duCreneau.length > 0
+          ? Math.round((terminees / duCreneau.length) * 100)
+          : 0,
+    };
+  });
 }

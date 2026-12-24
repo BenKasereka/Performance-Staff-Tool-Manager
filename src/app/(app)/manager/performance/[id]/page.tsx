@@ -54,30 +54,32 @@ export default async function PageMembrePerformance({
   });
   const scoreMois = scoresEquipe.find((s) => s.userId === membre.id);
 
-  const evolution = await construireEvolutionMembre(membre.id);
-
-  const taches = await chargerTaches({
-    assignes: { some: { userId: membre.id } },
-    echeance: { gte: moisCourant.debut, lte: moisCourant.fin },
-  });
-
-  const marquantes = await prisma.task.findMany({
-    where: {
+  // Les trois chargements sont indépendants : en série, chacun attendait le
+  // précédent pour rien.
+  const [evolution, taches, marquantes] = await Promise.all([
+    construireEvolutionMembre(membre.id),
+    chargerTaches({
       assignes: { some: { userId: membre.id } },
-      echeance: { gte: subMonths(new Date(), MOIS_HISTORIQUE) },
-      statut: { not: "ANNULEE" },
-    },
-    select: {
-      id: true,
-      titre: true,
-      statut: true,
-      echeance: true,
-      dateFin: true,
-      noteQualite: true,
-    },
-    orderBy: { echeance: "desc" },
-    take: 200,
-  });
+      echeance: { gte: moisCourant.debut, lte: moisCourant.fin },
+    }),
+    prisma.task.findMany({
+      where: {
+        assignes: { some: { userId: membre.id } },
+        echeance: { gte: subMonths(new Date(), MOIS_HISTORIQUE) },
+        statut: { not: "ANNULEE" },
+      },
+      select: {
+        id: true,
+        titre: true,
+        statut: true,
+        echeance: true,
+        dateFin: true,
+        noteQualite: true,
+      },
+      orderBy: { echeance: "desc" },
+      take: 200,
+    }),
+  ]);
 
   const reussies = marquantes
     .filter((t) => t.noteQualite && t.noteQualite >= 4 && !livreeEnRetard(t))
@@ -86,7 +88,11 @@ export default async function PageMembrePerformance({
 
   const criteres = scoreMois
     ? [
-        { cle: "tauxCompletion", valeur: scoreMois.tauxCompletion, suffixe: "%" },
+        {
+          cle: "tauxCompletion",
+          valeur: scoreMois.tauxCompletion,
+          suffixe: "%",
+        },
         { cle: "ponctualite", valeur: scoreMois.ponctualite, suffixe: "%" },
         {
           cle: "noteQualite",
@@ -283,26 +289,33 @@ export default async function PageMembrePerformance({
 }
 
 async function construireEvolutionMembre(userId: string) {
-  const points = [];
+  const mois = Array.from({ length: MOIS_HISTORIQUE }, (_, rang) =>
+    intervalle("mois", subMonths(new Date(), MOIS_HISTORIQUE - 1 - rang)),
+  );
 
-  for (let i = MOIS_HISTORIQUE - 1; i >= 0; i--) {
-    const mois = intervalle("mois", subMonths(new Date(), i));
-    // Le score est recalculé sur toute l'équipe : le critère de volume se
-    // compare à la moyenne des collègues sur ce même mois.
-    const scores = await calculerScores({ debut: mois.debut, fin: mois.fin });
-    const sien = scores.find((s) => s.userId === userId);
+  // Les six mois sont calculés en parallèle. Enchaînés, ils cumulaient une
+  // vingtaine d'allers-retours vers la base, soit près de deux secondes
+  // d'attente pure sur cette seule page.
+  const parMois = await Promise.all(
+    // Le score porte sur toute l'équipe : le critère de volume se compare à la
+    // moyenne des collègues sur ce même mois.
+    mois.map((m) => calculerScores({ debut: m.debut, fin: m.fin })),
+  );
+
+  return mois.map((m, rang) => {
+    const sien = parMois[rang].find((s) => s.userId === userId);
 
     // Un mois sans tâche n'est pas un mois à zéro : on laisse un trou dans la
     // courbe plutôt que de faire croire à un effondrement.
     const sansActivite = !sien || sien.nbTachesTotal === 0;
 
-    points.push({
-      periode: formaterDate(mois.debut).replace(/^\d+ /, "").replace(/ \d{4}$/, ""),
+    return {
+      periode: formaterDate(m.debut)
+        .replace(/^\d+ /, "")
+        .replace(/ \d{4}$/, ""),
       score: sansActivite ? null : sien.scoreGlobal,
       completion: sansActivite ? null : sien.tauxCompletion,
       ponctualite: sansActivite ? null : sien.ponctualite,
-    });
-  }
-
-  return points;
+    };
+  });
 }
