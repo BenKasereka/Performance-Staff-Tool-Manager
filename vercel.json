@@ -1,7 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "//": "fra1 : les fonctions tournent à Francfort, où se trouve la base Neon. Par défaut Vercel les exécute à Washington, ce qui ajoutait un aller-retour transatlantique à chaque requête SQL.",
-  "regions": ["fra1"],
   "crons": [
     {
       "path": "/api/cron/quotidien",
