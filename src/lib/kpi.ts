@@ -64,9 +64,12 @@ type Options = {
 export async function calculerScores(options: Options): Promise<DetailScore[]> {
   const poids = await chargerPoids();
 
+  // Toute personne active est évaluable, manager compris : un responsable qui
+  // porte lui-même des tâches doit pouvoir mesurer son activité, et c'est le
+  // cas d'un outil utilisé en solo. Celui à qui rien n'est assigné ressort avec
+  // zéro tâche et reste écarté du classement, comme auparavant.
   const membres = await prisma.user.findMany({
     where: {
-      role: "MEMBER",
       actif: true,
       ...(options.userIds ? { id: { in: options.userIds } } : {}),
       ...(options.missionId
